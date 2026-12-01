@@ -7,8 +7,10 @@ from xml.sax.saxutils import escape
 
 from flask import Flask, g, render_template, request, redirect, url_for, Response, session
 from jinja2 import DictLoader
+from flask_wtf.csrf import CSRFProtect
 
 app = Flask(__name__)
+
 
 SECRET_KEY = os.environ.get("SECRET_KEY")
 if not SECRET_KEY:
@@ -21,6 +23,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax"
 )
 
+csrf = CSRFProtect(app)
 
 # Os templates ficam embutidos aqui (em vez de arquivos separados na pasta
 # templates/) para eliminar qualquer risco de a pasta não ser incluída
@@ -72,8 +75,11 @@ TEMPLATES = {
     font-size: 13px;
     margin-top: 2px;
   }
-  nav a {
+  nav a, nav button{
     color: var(--text);
+    font-family: inherit;
+    cursor: pointer;
+    appearance: none;
     text-decoration: none;
     padding: 8px 14px;
     border-radius: var(--radius);
@@ -187,7 +193,10 @@ TEMPLATES = {
     <a href="{{ url_for('index') }}">Contatos</a>
     <a href="{{ url_for('importar') }}">Importar XML</a>
     <a href="{{ url_for('novo') }}" class="primary">+ Novo contato</a>
-    <a href="{{ url_for('logout') }}">Sair</a>
+    <form action="{{ url_for('logout') }}" method="POST" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Sair</button>
+</form>
   </nav>
 </header>
 <main>
@@ -226,6 +235,7 @@ TEMPLATES = {
           <form method="post" action="{{ url_for('excluir', contato_id=c['id']) }}"
                 style="display:inline"
                 onsubmit="return confirm('Excluir {{ c['name'] }}?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="danger">Excluir</button>
           </form>
         </td>
@@ -250,6 +260,7 @@ TEMPLATES = {
 <div class="card">
   <h2 style="margin-top:0;font-size:16px;">{{ titulo }}</h2>
   <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="field">
       <label>Nome</label>
       <input type="text" name="name" required value="{{ contato['name'] if contato else '' }}">
@@ -289,11 +300,15 @@ TEMPLATES = {
 {% block content %}
 <div class="card">
   <h2 style="margin-top:0;font-size:16px;">Importar contatos de um XML existente</h2>
+  {% if erro %}
+  <p style="color:#dc2626;font-size:13px;">{{ erro }}</p>
+{% endif %}
   <p style="color:var(--muted);font-size:13px;">
     Use isso uma única vez para trazer a lista de contatos que você já exportou
     do telefone (Phonebook &rarr; Advanced &rarr; Export XML) para dentro do sistema.
   </p>
   <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="field">
       <label>Arquivo XML</label>
       <input type="file" name="arquivo_xml" accept=".xml" required>
@@ -334,6 +349,7 @@ TEMPLATES = {
 </head>
 <body>
   <form class="card" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <h1>📇 Agenda Telefônica Cloud — Login</h1>
     {% if erro %}<div class="erro">{{ erro }}</div>{% endif %}
     <div class="field">
@@ -424,6 +440,7 @@ def login():
         usuario = request.form.get("usuario", "")
         senha = request.form.get("senha", "")
         if usuario == ADMIN_USER and senha == ADMIN_PASS:
+            session.clear()
             session["logado"] = True
             proximo = request.args.get("proximo", "")
             destino = urlparse(proximo)
@@ -433,9 +450,9 @@ def login():
         erro = "Usuário ou senha incorretos."
     return render_template("login.html", erro=erro)
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
-    session.pop("logado", None)
+    session.clear()
     return redirect(url_for("login"))
 
 
@@ -525,8 +542,15 @@ def importar():
             return redirect(url_for("importar"))
         import xml.etree.ElementTree as ET
 
-        tree = ET.parse(arquivo.stream)
-        root = tree.getroot()
+        try:
+            tree = ET.parse(arquivo.stream)
+            root = tree.getroot()
+        except ET.ParseError:
+            return render_template(
+                "importar.html",
+                erro="O arquivo XML é inválido ou está mal formatado."
+            ), 400
+
         db = get_db()
         importados = 0
         for entry in root.findall("DirectoryEntry"):
